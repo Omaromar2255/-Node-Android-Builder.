@@ -1,0 +1,78 @@
+name: Build libnode for Android (ARM64)
+
+on:
+  workflow_dispatch: # يسمح بالتشغيل اليدوي للتحكم الكامل
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04 
+
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 🛠️ Install System Dependencies (Ninja & CCache)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build ccache python3
+
+      - name: 🧠 Smart Cache (CCache) setup
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-android-node-${{ github.run_id }}
+          restore-keys: |
+            ccache-android-node-
+
+      - name: 📦 Download & Extract NDK and Node.js
+        run: |
+          wget -q -N https://dl.google.com/android/repository/android-ndk-r27b-linux.zip
+          unzip -qo android-ndk-r27b-linux.zip
+          
+          wget -q -N https://nodejs.org/dist/v22.14.0/node-v22.14.0.tar.gz
+          tar -xzf node-v22.14.0.tar.gz
+
+      - name: 🏗️ Configure and Build Node.js
+        run: |
+          export NDK_PATH=$GITHUB_WORKSPACE/android-ndk-r27b
+          export TOOLCHAIN=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin
+          
+          export CC="ccache $TOOLCHAIN/aarch64-linux-android31-clang"
+          export CXX="ccache $TOOLCHAIN/aarch64-linux-android31-clang++"
+          export CC_host="ccache gcc"
+          export CXX_host="ccache g++"
+          
+          export CCACHE_DIR=~/.cache/ccache
+          ccache -M 5G
+          ccache -z
+          
+          export GYP_DEFINES="android_ndk_path=$NDK_PATH target_arch=arm64 v8_target_arch=arm64 OS=android host_os=linux"
+          
+          cd node-v22.14.0
+          
+          echo "🔄 Configuring build system..."
+          ./configure --dest-cpu=arm64 --dest-os=android --shared --without-intl --openssl-no-asm --cross-compiling --ninja
+          
+          echo "🔨 Starting compilation with Ninja..."
+          ninja -C out/Release -j $(nproc) -w dupbuild=warn
+          
+          echo "📊 CCache Statistics:"
+          ccache -s
+
+      - name: 🗂️ Package Output
+        run: |
+          mkdir -p output/bin output/include
+          find node-v22.14.0/out/Release/ -name "libnode.so*" -exec cp {} output/bin/libnode.so \;
+          cp node-v22.14.0/src/node.h output/include/ 2>/dev/null || true
+          cp node-v22.14.0/src/node_version.h output/include/ 2>/dev/null || true
+          cp -r node-v22.14.0/deps/v8/include/* output/include/ 2>/dev/null || true
+          cp -r node-v22.14.0/deps/uv/include/* output/include/ 2>/dev/null || true
+          cd output
+          zip -r ../libnode_android_arm64.zip .
+
+      - name: 🚀 Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libnode-android-arm64
+          path: libnode_android_arm64.zip
+          retention-days: 7
